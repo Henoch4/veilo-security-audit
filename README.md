@@ -5,8 +5,6 @@
 - **Repository:** [VeiloSolana/privacy-program](https://github.com/VeiloSolana/privacy-program)
 - **Target Scope:** privacy_pool Solana smart contracts (Anchor framework)
 - **Chain:** Solana
-- **Bounty Program:** [Superteam Earn - veilo-bounty](https://superteam.fun/earn/listing/veilo-bounty)
-- **Reward:** $2,000 USDC (fixed, CRITICAL severity)
 - **Audit Date:** July 29, 2026
 
 ## Executive Summary
