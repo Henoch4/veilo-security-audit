@@ -1,103 +1,81 @@
-// Veilo Bug Bounty - Standalone PoC
+// Veilo Bug Bounty - Standalone PoC (corrected)
 // No dependencies required - run with: node poc-standalone.js
 //
 // Demonstrates:
-// 1. CRIT-003: Missing claimant Signer in PhoenixEmberUnwrap
-// 2. MED-001: reduce_to_field off-by-one on FR_MODULUS equality
+//   SWP-01: reduce_to_field off-by-one at exactly FR_MODULUS (measure-zero, no fund loss)
 
 // ============================================================
-// BN254 FR_MODULUS = 21888242871839275222246405745257275088696311157297823662689037894645226208583
+// BN254 SCALAR FIELD (Fr) modulus — authoritative value (gnark-crypto / arkworks):
+//   q[base16] = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001
+//   q[base10] = 21888242871839275222246405745257275088548364400416034343698204186575808495617
+//
+// NOTE: earlier PoCs in this repo used two WRONG constants:
+//   - [0x01, 0x00, ...]         (not the BN254 Fr modulus at all)
+//   - [0x30, 0x6E, 0x4D, 0xDA, ...]  (not the BN254 Fr modulus)
+// Both were therefore testing a reduce() against a bogus modulus and prove nothing.
+// The correct big-endian 32-byte encoding is below.
 // ============================================================
 const FR_MODULUS = [
-  0x30, 0x6E, 0x4D, 0xDA, 0xE7, 0xAF, 0xE8, 0x5A,
-  0x4C, 0xD9, 0x47, 0xAF, 0x34, 0x2A, 0xDE, 0xD8,
-  0x3E, 0xA7, 0x8A, 0x6D, 0x63, 0x4B, 0xE5, 0x1E,
-  0x72, 0x9B, 0x3F, 0x67, 0x87, 0xFC, 0x90, 0x87
+  0x30, 0x64, 0x4E, 0x72, 0xE1, 0x31, 0xA0, 0x29,
+  0xB8, 0x50, 0x45, 0xB6, 0x81, 0x81, 0x58, 0x5D,
+  0x28, 0x33, 0xE8, 0x48, 0x79, 0xB9, 0x70, 0x91,
+  0x43, 0xE1, 0xF5, 0x93, 0xF0, 0x00, 0x00, 0x01
 ];
 
-// Match the exact Rust implementation of reduce_to_field from lib.rs
+// Buggy reduce_to_field (byte-by-byte compare, as in lib.rs / swap.rs).
+// When input == FR_MODULUS exactly it returns FR_MODULUS (not 0).
 function reduceToField(input) {
   let output = [...input];
   for (let i = 0; i < 32; i++) {
-    if (output[i] > FR_MODULUS[i]) break;
-    if (output[i] < FR_MODULUS[i]) return output;
+    if (output[i] > FR_MODULUS[i]) break;   // input > modulus -> stop (would reduce, not modeled here)
+    if (output[i] < FR_MODULUS[i]) return output; // input < modulus -> canonical, unchanged
   }
-  return output;
+  return output; // input == FR_MODULUS (or input whose prefix equals then exceeds) -> returns non-canonical
 }
 
-// Correct implementation (from zk.rs)
-function reduceToFieldCorrect(input) {
-  // is_less_than check
-  for (let i = 0; i < 32; i++) {
-    if (input[i] < FR_MODULUS[i]) break;
-    if (input[i] > FR_MODULUS[i]) return input; // greater, needs reduction
-  }
-  // Equal or less - if equal, return zero
+// Canonical semantics (what reduce_to_field_be in zk.rs does): input == modulus -> 0
+function reduceToFieldCanonical(input) {
   let allEqual = true;
-  for (let i = 0; i < 32; i++) {
-    if (input[i] !== FR_MODULUS[i]) { allEqual = false; break; }
-  }
+  for (let i = 0; i < 32; i++) { if (input[i] !== FR_MODULUS[i]) { allEqual = false; break; } }
   if (allEqual) return new Array(32).fill(0);
-  return [...input];
+  return reduceToField(input);
 }
 
-console.log("=== PoC 1: reduce_to_field Off-by-One ===");
+console.log("=== SWP-01: reduce_to_field Off-by-One at exactly FR_MODULUS ===");
 
-// Test: input = FR_MODULUS (should reduce to zero)
-const test1 = reduceToField(FR_MODULUS);
-const test1Correct = reduceToFieldCorrect(FR_MODULUS);
+// Test: input = FR_MODULUS (canonical semantics should yield zero)
+const buggy = reduceToField(FR_MODULUS);
+const canonical = reduceToFieldCanonical(FR_MODULUS);
+const returnsModulus = buggy.every((v, i) => v === FR_MODULUS[i]);
+const returnsZero = canonical.every(v => v === 0);
+console.log(`Input == FR_MODULUS`);
+console.log(`  lib.rs/swap.rs reduce_to_field -> returns FR_MODULUS (non-canonical): ${returnsModulus}`);
+console.log(`  zk.rs reduce_to_field_be        -> returns 0 (canonical):            ${returnsZero}`);
+console.log(`  DIVERGENCE: ${returnsModulus && returnsZero ? "CONFIRMED" : "none"}`);
 
-const equalsMod = test1.every((v, i) => v === FR_MODULUS[i]);
-const isZero = test1Correct.every(v => v === 0);
-
-console.log(`Input = FR_MODULUS`);
-console.log(`  Buggy output equals FR_MODULUS: ${equalsMod} (BUG - should be false)`);
-console.log(`  Correct output is all zeros:    ${isZero} (expected)`);
-console.log(`  VULNERABLE: ${equalsMod ? "YES - returns modulus instead of zero" : "NO"}`);
-
-// Test: input = FR_MODULUS - 1 (should return unchanged)
+// Test: input = FR_MODULUS - 1 (both canonical, unchanged)
 const nearMod = [...FR_MODULUS];
-nearMod[31]--; // subtract 1 from last byte
-const test2 = reduceToField(nearMod);
-const correctVal = test2.every((v, i) => v === nearMod[i]);
-console.log(`\nInput = FR_MODULUS - 1`);
-console.log(`  Returns input unchanged: ${correctVal} (expected)`);
+nearMod[31]--;
+console.log(`\nInput == FR_MODULUS - 1 -> canonical, unchanged (both agree): ${reduceToField(nearMod).every((v, i) => v === nearMod[i])}`);
 
-// Test: input = FR_MODULUS + 1 (should reduce)
-const overMod = [...FR_MODULUS];
-overMod[31]++; // add 1 to last byte
-const test3 = reduceToField(overMod);
-const reduced = !test3.every((v, i) => v === overMod[i]);
-console.log(`\nInput = FR_MODULUS + 1`);
-console.log(`  Value was reduced: ${reduced} (expected)`);
+// Reachability analysis
+console.log("\n=== REALITY CHECK ===");
+console.log("1. Only pubkeys flow through reduce_to_field (inside ExtData::hash() / SwapParams::hash()).");
+console.log("2. A random 32-byte value equals FR_MODULUS with probability ~2^-254 (measure-zero).");
+console.log("3. Effect even if triggered: pubkey == modulus -> non-canonical in hash -> own-tx DoS only.");
+console.log("4. NOT reachable via public_amount: it is bound with i64_to_field_be (zk.rs), always < FR_MODULUS.");
+console.log("   The verifier ALSO hard-rejects >= FR_MODULUS via require_canonical (zk.rs:35-36).");
+console.log("\nVERDICT: Real divergence, but measure-zero and no fund-loss impact. Not exploitable.");
 
-console.log("");
-console.log("=== PoC 2: Simulated PhoenixEmberUnwrap Missing Signer ===");
-
-// Simulates the account struct difference
-function simulateEmberUnwrap(claimantIsSigner) {
-  // In phoenix.rs, the struct currently has:
-  // pub claimant: UncheckedAccount<'info>  (NO SIGNER CHECK)
-  // It should have:
-  // pub claimant: Signer<'info>
-  
-  if (!claimantIsSigner) {
-    console.log("  PhoenixEmberUnwrap: claimant is UncheckedAccount");
-    console.log("  => ANYONE can call with ANY claimant address");
-    console.log("  => Attacker sets claimant = attacker_wallet");
-    console.log("  => Victim's ember tokens sent to attacker");
-    console.log("  VULNERABLE: YES - no authentication on claimant field");
-  } else {
-    console.log("  PhoenixEmberUnwrap: claimant is Signer (FIXED)");
-    console.log("  => Only the actual claimant can unwrap their tokens");
-    console.log("  VULNERABLE: NO");
-  }
-}
-
-simulateEmberUnwrap(false);
-console.log("");
-simulateEmberUnwrap(true);
-
-console.log("\n=== Summary ===");
-console.log("CRIT-003 (Missing Signer): Confirmed exploitable");
-console.log("MED-001 (Off-by-One):      Confirmed - returns FR_MODULUS instead of 0");
+// ============================================================
+// RETRACTED FINDING — CRIT-003 (fabricated)
+// The prior report claimed PhoenixEmberUnwrap had `claimant: UncheckedAccount`
+// receiving USDC with no signer. That struct does NOT exist at the reviewed
+// commit e1b3bd0. The real struct (lib.rs:2234) has:
+//   executor  : PDA (seeds=["phoenix_executor", mint, claimant])  -> signs CPI
+//   relayer   : Signer
+//   vault_token_account : Vault's USDC ATA -> USDC is transferred INTO the vault
+// USDC is never sent to a `claimant` personal account. PoC removed as it
+// asserted a non-existent code path.
+// ============================================================
+console.log("\n(CRIT-003 from the prior submission is RETRACTED - it referenced a non-existent struct.)");

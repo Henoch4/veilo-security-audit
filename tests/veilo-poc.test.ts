@@ -1,117 +1,94 @@
 import { describe, it, expect } from '@jest/globals';
-import { PublicKey, Transaction, SystemProgram, LAMPORTS_PER_SOL } from '@solana/web3.js';
-import { Program, AnchorProvider, BN } from '@coral-xyz/anchor';
-import idl from '../target/idl/privacy_pool.json';
-import type { PrivacyPool } from '../target/types/privacy_pool';
 
 // ============================================================
-// PoC Test Suite for Veilo Bug Bounty
+// PoC Test Suite for Veilo Bug Bounty  (corrected re-audit)
 // ============================================================
-// Prerequisites:
-//   1. Anchor framework installed
-//   2. `anchor build` completed in privacy-program root
-//   3. Localnet validator running (solana-test-validator)
-//   4. Run: anchor test --skip-build
+//
+// Scope: SWP-01 (reduce_to_field off-by-one at FR_MODULUS).
+//
+// The PRIOR version of this file asserted a fabricated CRIT-003
+// ("PhoenixEmberUnwrap.claimant missing Signer"). That struct does
+// NOT exist at reviewed commit e1b3bd0 — lib.rs:2234 has `executor`
+// (PDA) + `relayer: Signer` + `vault_token_account`, and USDC is
+// transferred INTO the vault. The fabricated tests are removed.
+//
+// The prior MED-001 tests also used a WRONG FR_MODULUS constant
+// (0x0100... which is not the BN254 Fr modulus). Corrected below.
 // ============================================================
 
-describe('Veilo Bug Bounty PoCs', () => {
+describe('Veilo Bug Bounty PoCs (re-audited)', () => {
   // ==========================================================
-  // CRIT-003: Missing claimant Signer in PhoenixEmberUnwrap
+  // SWP-01: reduce_to_field Off-By-One
   // ==========================================================
-  describe('CRIT-003: PhoenixEmberUnwrap missing Signer', () => {
-    // This test demonstrates the vulnerability by showing that
-    // the PhoenixEmberUnwrap accounts struct accepts claimant
-    // as UncheckedAccount instead of Signer.
+  describe('SWP-01: reduce_to_field off-by-one', () => {
+    // BN254 SCALAR FIELD (Fr) modulus — authoritative, big-endian:
+    //   0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001
+    const FR_MODULUS = Uint8Array.from([
+      0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29,
+      0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+      0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91,
+      0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
+    ]);
 
-    it('should demonstrate claimant is not a Signer constraint', async () => {
-      // In the IDL, verify that PhoenixEmberUnwrap.claimant
-      // does NOT have a signer constraint
-      const phoenixEmberUnwrapIx = idl.instructions.find(
-        (ix) => ix.name === 'phoenixEmberUnwrap'
-      );
-      expect(phoenixEmberUnwrapIx).toBeDefined();
+    it('should confirm the buggy reducer matches lib.rs at FR_MODULUS', () => {
+      // lib.rs / swap.rs reduce_to_field: byte-by-byte, no equality case
+      const result = reduceToFieldBuggy(FR_MODULUS);
+      const isUnchanged = Buffer.from(result).equals(Buffer.from(FR_MODULUS));
+      const isZero = Buffer.from(result).equals(Buffer.alloc(32));
 
-      const claimantAccount = phoenixEmberUnwrapIx!.accounts.find(
-        (acc) => acc.name === 'claimant'
-      );
-      expect(claimantAccount).toBeDefined();
+      console.log('FR_MODULUS = 0x30644e72...f0000001');
+      console.log(`Buggy output unchanged (== FR_MODULUS): ${isUnchanged}`);
+      console.log(`Buggy output is zero:                   ${isZero}`);
+      console.log(`DIVERGENCE (vs canonical):              ${isUnchanged && !isZero}`);
 
-      // If the fix is NOT applied, claimant should NOT be signer
-      // If fix IS applied, claimant would have isSigner: true
-      // This assertion verifies the vulnerability exists
-      const isExploitable = claimantAccount!.isSigner !== true;
-      console.log(`Claimant isSigner: ${claimantAccount!.isSigner}`);
-      console.log(`Vulnerable (no signer check): ${isExploitable}`);
-
-      if (isExploitable) {
-        console.log('CRIT-003 CONFIRMED: claimant has no Signer constraint');
-        console.log('Attacker can specify any Pubkey as claimant');
-      }
-
-      // Don't fail - we're documenting behavior
-      expect(true).toBe(true);
+      expect(isUnchanged).toBe(true); // bug reproduces
+      expect(isZero).toBe(false);
     });
 
-    it('should show attacker can construct unauthorized unwrap tx', async () => {
-      // This demonstrates the attack path conceptually
-      // A real exploit would:
-      // 1. Find a claimable ember_account on-chain
-      // 2. Build PhoenixEmberUnwrap IX with attacker as claimant
-      // 3. Submit transaction (no signature needed from victim)
-      console.log('Attack path:');
-      console.log('  1. Monitor for ember accounts in claimable state');
-      console.log('  2. Build PhoenixEmberUnwrap IX');
-      console.log('  3. Set claimant = attacker public key');
-      console.log('  4. Submit (only relayer signature needed)');
-      console.log('  5. Victim funds sent to attacker');
-
-      expect(true).toBe(true);
+    it('should show zk.rs canonical reducer yields zero at FR_MODULUS', () => {
+      const canonical = reduceToFieldCanonical(FR_MODULUS);
+      const isZero = Buffer.from(canonical).equals(Buffer.alloc(32));
+      console.log(`Canonical output is zero at FR_MODULUS: ${isZero}`);
+      expect(isZero).toBe(true);
     });
-  });
 
-  // ==========================================================
-  // MED-001: reduce_to_field Off-By-One
-  // ==========================================================
-  describe('MED-001: reduce_to_field off-by-one', () => {
-    // BN254 Fr modulus
-    const FR_MODULUS_HEX = '0100000000000000000000000000000000000000000000000000000000000000';
-
-    it('should show FR_MODULUS input returns non-canonical value', () => {
-      // Convert FR_MODULUS hex to bytes
-      const frModBytes = Buffer.from(FR_MODULUS_HEX, 'hex');
-      expect(frModBytes.length).toBe(32);
-
-      // The buggy reduce_to_field in lib.rs returns FR_MODULUS unchanged
-      // when input equals FR_MODULUS (should return zero)
-      // We verify the byte comparison logic:
-
-      const result = reduceToFieldBuggy(frModBytes);
-      const isUnchanged = Buffer.from(result).equals(frModBytes);
-      const shouldBeZero = Buffer.from(result).equals(Buffer.alloc(32));
-
-      console.log(`Input equals FR_MODULUS: ${isUnchanged}`);
-      console.log(`Buggy output is zero: ${shouldBeZero}`);
-      console.log(`VULNERABLE: ${isUnchanged}`);
-
-      expect(isUnchanged).toBe(true); // Bug confirmed
-      expect(shouldBeZero).toBe(false);
+    it('should confirm FR_MODULUS - 1 is unchanged in both', () => {
+      const nearMod = new Uint8Array(FR_MODULUS);
+      nearMod[31]--;
+      const unchanged = Buffer.from(reduceToFieldBuggy(nearMod)).equals(Buffer.from(nearMod));
+      console.log(`FR_MODULUS - 1 unchanged: ${unchanged}`);
+      expect(unchanged).toBe(true);
     });
   });
 });
 
-// Buggy implementation matching lib.rs:480-517
+// lib.rs:480-517 / swap.rs:63-99 byte-by-byte reducer (no equality case).
 function reduceToFieldBuggy(input: Uint8Array): Uint8Array {
   const FR_MODULUS = Uint8Array.from([
-    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29,
+    0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+    0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91,
+    0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
   ]);
-
   const output = new Uint8Array(input);
   for (let i = 0; i < 32; i++) {
     if (output[i] > FR_MODULUS[i]) break;
     if (output[i] < FR_MODULUS[i]) return output;
   }
   return output;
+}
+
+// zk.rs reduce_to_field_be canonical semantics: input == modulus -> zero.
+function reduceToFieldCanonical(input: Uint8Array): Uint8Array {
+  const FR_MODULUS = Uint8Array.from([
+    0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29,
+    0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+    0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91,
+    0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
+  ]);
+  if (input.length === FR_MODULUS.length &&
+      input.every((v, i) => v === FR_MODULUS[i])) {
+    return new Uint8Array(32);
+  }
+  return reduceToFieldBuggy(input);
 }
